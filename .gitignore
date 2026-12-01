@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .env
 music_data.db
+cookies.txt

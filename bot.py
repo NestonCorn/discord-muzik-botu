@@ -4,6 +4,7 @@ import math
 import os
 import random
 import re
+import shutil
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -27,16 +28,61 @@ logging.basicConfig(
 )
 logger = logging.getLogger("muzik_botu")
 
+# YouTube çerez (cookies) desteği: VPN IP'lerinde "Sign in to confirm you're not a bot" hatasını aşar
+def _get_ytdl_cookie_options() -> dict:
+    cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
+    if not cookie_file and os.path.isfile("cookies.txt"):
+        cookie_file = "cookies.txt"
+    if cookie_file and os.path.isfile(cookie_file):
+        logger.info("YouTube çerez dosyası kullanılıyor: %s", cookie_file)
+        return {"cookiefile": cookie_file}
+
+    browser = os.getenv("YOUTUBE_COOKIES_BROWSER", "").strip().lower()
+    if browser:
+        logger.info("YouTube çerezleri tarayıcıdan okunuyor: %s", browser)
+        return {"cookiesfrombrowser": (browser,)}
+
+    return {}
+
+
+def _get_js_runtimes() -> dict:
+    """YouTube JS doğrulaması için Deno (pip paketi dahil) ve Node.js yollarını bulur."""
+    runtimes: dict = {}
+
+    deno_path = shutil.which("deno")
+    if not deno_path:
+        try:
+            import deno as _deno_pkg  # type: ignore
+
+            finder = getattr(_deno_pkg, "find_deno_bin", None)
+            if callable(finder):
+                deno_path = finder()
+        except Exception:
+            pass
+    if deno_path:
+        runtimes["deno"] = {"path": str(deno_path)}
+
+    node_path = shutil.which("node")
+    if node_path:
+        runtimes["node"] = {"path": str(node_path)}
+
+    return runtimes or {"deno": {}, "node": {}}
+
+
+_YTDL_COOKIE_OPTS = _get_ytdl_cookie_options()
+_YTDL_JS_RUNTIMES = _get_js_runtimes()
+
 # YouTube URL ve playlist bilgisi çekme seçenekleri
 YTDL_URL_OPTIONS = {
-    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
+    "format": "bestaudio[protocol^=m3u8]/bestaudio/best/234/233/18",
     "quiet": True,
     "no_warnings": True,
     "source_address": "0.0.0.0",
     "extract_flat": "in_playlist",
     "ignoreerrors": True,
-    "js_runtimes": {"node": {}},
+    "js_runtimes": _YTDL_JS_RUNTIMES,
     "remote_components": ["ejs:github"],
+    **_YTDL_COOKIE_OPTS,
 }
 
 # YouTube arama ve öneri sonuçlarını hızlıca listelemek için flat seçenekler
@@ -47,18 +93,20 @@ YTDL_FLAT_SEARCH_OPTIONS = {
     "extract_flat": True,
     "skip_download": True,
     "ignoreerrors": True,
-    "js_runtimes": {"node": {}},
+    "js_runtimes": _YTDL_JS_RUNTIMES,
+    **_YTDL_COOKIE_OPTS,
 }
 
 # Çalma anında gerçek ses akışı URL'sini çekmek için seçenekler
 YTDL_STREAM_OPTIONS = {
-    "format": "bestaudio[protocol^=m3u8]/bestaudio/best",
+    "format": "bestaudio[protocol^=m3u8]/bestaudio/best/234/233/18",
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
     "source_address": "0.0.0.0",
-    "js_runtimes": {"node": {}},
+    "js_runtimes": _YTDL_JS_RUNTIMES,
     "remote_components": ["ejs:github"],
+    **_YTDL_COOKIE_OPTS,
 }
 
 FFMPEG_RECONNECT_OPTS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -2022,6 +2070,16 @@ def main() -> None:
             "aldığınız bot tokenini DISCORD_TOKEN=... kısmına yapıştırın.\n"
         )
         raise SystemExit(1)
+
+    if not shutil.which("ffmpeg"):
+        logger.warning("UYARI: 'ffmpeg' PATH üzerinde bulunamadı! Ses çalmayabilir.")
+    if not any(v.get("path") for v in _YTDL_JS_RUNTIMES.values()):
+        logger.warning(
+            "UYARI: 'deno' veya 'node' bulunamadı! YouTube 'Requested format is not available' hatası verebilir. "
+            "Çözüm: pip install deno yt-dlp-ejs"
+        )
+    else:
+        logger.info("YouTube JS çalışma zamanı aktif: %s", list(_YTDL_JS_RUNTIMES.keys()))
 
     bot = MusicBot(command_prefix=prefix)
     bot.run(token)
