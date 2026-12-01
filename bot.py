@@ -5,9 +5,11 @@ import os
 import random
 import re
 import shutil
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 import discord
@@ -46,21 +48,29 @@ def _get_ytdl_cookie_options() -> dict:
 
 
 def _get_js_runtimes() -> dict:
-    """YouTube JS doğrulaması için Deno (pip paketi dahil) ve Node.js yollarını bulur."""
+    """YouTube JS doğrulaması için Deno (pip/container dahil) ve Node.js yollarını bulur."""
     runtimes: dict = {}
 
-    deno_path = shutil.which("deno")
-    if not deno_path:
-        try:
-            import deno as _deno_pkg  # type: ignore
+    deno_candidates = [
+        shutil.which("deno"),
+        str(Path.home() / ".local" / "bin" / "deno"),
+        str(Path.home() / ".local" / "bin" / "deno.exe"),
+        str(Path(sys.executable).parent / "deno"),
+        str(Path(sys.executable).parent / "deno.exe"),
+    ]
+    try:
+        import deno as _deno_pkg  # type: ignore
 
-            finder = getattr(_deno_pkg, "find_deno_bin", None)
-            if callable(finder):
-                deno_path = finder()
-        except Exception:
-            pass
-    if deno_path:
-        runtimes["deno"] = {"path": str(deno_path)}
+        finder = getattr(_deno_pkg, "find_deno_bin", None)
+        if callable(finder):
+            deno_candidates.insert(0, str(finder()))
+    except Exception:
+        pass
+
+    for cand in deno_candidates:
+        if cand and os.path.isfile(cand):
+            runtimes["deno"] = {"path": cand}
+            break
 
     node_path = shutil.which("node")
     if node_path:
@@ -500,12 +510,41 @@ def _fetch_autoplay_track_sync(seed_video_id: str, excluded_ids: set[str]) -> Op
 
 
 def _resolve_stream_sync(track: Track) -> Track:
-    """Çalmadan hemen önce güncel ses akışı URL'sini alır (URL süresi dolmasını önler)."""
-    with yt_dlp.YoutubeDL(YTDL_STREAM_OPTIONS) as ydl:
-        info = ydl.extract_info(track.webpage_url, download=False)
+    """Çalmadan hemen önce güncel ses akışı URL'sini alır; farklı YouTube istemcileriyle otomatik yedek dener."""
+    attempts = [
+        dict(YTDL_STREAM_OPTIONS),
+        {
+            **YTDL_STREAM_OPTIONS,
+            "format": "bestaudio/best",
+            "extractor_args": {"youtube": {"player_client": ["tv", "web_safari", "mweb"]}},
+        },
+        {
+            "format": "bestaudio/best",
+            "quiet": True,
+            "no_warnings": False,
+            "noplaylist": True,
+            "source_address": "0.0.0.0",
+            "js_runtimes": _YTDL_JS_RUNTIMES,
+            "remote_components": ["ejs:github"],
+            "extractor_args": {"youtube": {"player_client": ["android_vr", "ios"]}},
+        },
+    ]
+
+    info = None
+    last_error: Optional[Exception] = None
+    for idx, opts in enumerate(attempts, start=1):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                candidate = ydl.extract_info(track.webpage_url, download=False)
+            if candidate and candidate.get("url"):
+                info = candidate
+                break
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Akış denemesi %d/%d başarısız (%s): %s", idx, len(attempts), track.title, exc)
 
     if not info or not info.get("url"):
-        raise RuntimeError("Bu video için ses akışı alınamadı.")
+        raise RuntimeError(f"Bu video için ses akışı alınamadı: {last_error}")
 
     track.stream_url = info["url"]
     headers = info.get("http_headers") or {}
