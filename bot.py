@@ -510,29 +510,29 @@ def _fetch_autoplay_track_sync(seed_video_id: str, excluded_ids: set[str]) -> Op
 
 
 def _resolve_stream_sync(track: Track) -> Track:
-    """Çalmadan hemen önce güncel ses akışı URL'sini alır; farklı YouTube istemcileriyle otomatik yedek dener."""
-    attempts = [
+    """Çalmadan hemen önce güncel ses akışı URL'sini alır; YouTube engellerse otomatik SoundCloud yedeğine geçer."""
+    yt_attempts = [
         dict(YTDL_STREAM_OPTIONS),
         {
             **YTDL_STREAM_OPTIONS,
             "format": "bestaudio/best",
-            "extractor_args": {"youtube": {"player_client": ["tv", "web_safari", "mweb"]}},
+            "extractor_args": {"youtube": {"player_client": ["tv"]}},
         },
         {
             "format": "bestaudio/best",
             "quiet": True,
-            "no_warnings": False,
+            "no_warnings": True,
             "noplaylist": True,
             "source_address": "0.0.0.0",
             "js_runtimes": _YTDL_JS_RUNTIMES,
             "remote_components": ["ejs:github"],
-            "extractor_args": {"youtube": {"player_client": ["android_vr", "ios"]}},
+            "extractor_args": {"youtube": {"player_client": ["android_vr"]}},
         },
     ]
 
     info = None
     last_error: Optional[Exception] = None
-    for idx, opts in enumerate(attempts, start=1):
+    for idx, opts in enumerate(yt_attempts, start=1):
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 candidate = ydl.extract_info(track.webpage_url, download=False)
@@ -541,7 +541,30 @@ def _resolve_stream_sync(track: Track) -> Track:
                 break
         except Exception as exc:
             last_error = exc
-            logger.warning("Akış denemesi %d/%d başarısız (%s): %s", idx, len(attempts), track.title, exc)
+            logger.warning("YouTube akış denemesi %d/%d başarısız (%s): %s", idx, len(yt_attempts), track.title, exc)
+
+    # YouTube hosting IP'sini engellediyse (429 / PO Token / bot koruması), aynı şarkıyı SoundCloud'dan çek
+    if not info and track.title:
+        sc_query = track.title
+        if track.uploader and track.uploader.lower() not in sc_query.lower():
+            sc_query = f"{track.uploader} {sc_query}"
+        logger.info("YouTube akışı engellendi, SoundCloud yedeği deneniyor: %s", sc_query)
+        sc_opts = {
+            "format": "bestaudio/best",
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "source_address": "0.0.0.0",
+        }
+        try:
+            with yt_dlp.YoutubeDL(sc_opts) as ydl:
+                sc_res = ydl.extract_info(f"scsearch1:{sc_query}", download=False)
+            entries = [e for e in (sc_res.get("entries") or []) if e] if sc_res else []
+            if entries and entries[0].get("url"):
+                info = entries[0]
+                logger.info("SoundCloud yedeği bulundu: %s", info.get("title"))
+        except Exception as exc:
+            logger.warning("SoundCloud yedeği de başarısız (%s): %s", sc_query, exc)
 
     if not info or not info.get("url"):
         raise RuntimeError(f"Bu video için ses akışı alınamadı: {last_error}")
@@ -553,7 +576,7 @@ def _resolve_stream_sync(track: Track) -> Track:
     track.duration = info.get("duration") or track.duration
     track.thumbnail = info.get("thumbnail") or track.thumbnail
     track.uploader = info.get("uploader") or info.get("channel") or track.uploader
-    track.video_id = info.get("id") or track.video_id or _extract_video_id(track.webpage_url)
+    track.video_id = track.video_id or _extract_video_id(track.webpage_url)
     return track
 
 
