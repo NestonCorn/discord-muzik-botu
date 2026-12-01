@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from lyrics import fetch_lyrics
+from lyrics import clean_song_title, fetch_lyrics
 from storage import MusicStorage
 
 # .env dosyasındaki ortam değişkenlerini yükle
@@ -545,10 +545,13 @@ def _resolve_stream_sync(track: Track) -> Track:
 
     # YouTube hosting IP'sini engellediyse (429 / PO Token / bot koruması), aynı şarkıyı SoundCloud'dan çek
     if not info and track.title:
-        sc_query = track.title
-        if track.uploader and track.uploader.lower() not in sc_query.lower():
-            sc_query = f"{track.uploader} {sc_query}"
-        logger.info("YouTube akışı engellendi, SoundCloud yedeği deneniyor: %s", sc_query)
+        cleaned = clean_song_title(track.title)
+        sc_queries = [cleaned]
+        if track.title != cleaned:
+            sc_queries.append(track.title)
+        if track.uploader and "-" not in cleaned and track.uploader.lower() not in cleaned.lower():
+            sc_queries.append(f"{track.uploader} {cleaned}")
+
         sc_opts = {
             "format": "bestaudio/best",
             "quiet": True,
@@ -556,15 +559,18 @@ def _resolve_stream_sync(track: Track) -> Track:
             "noplaylist": True,
             "source_address": "0.0.0.0",
         }
-        try:
-            with yt_dlp.YoutubeDL(sc_opts) as ydl:
-                sc_res = ydl.extract_info(f"scsearch1:{sc_query}", download=False)
-            entries = [e for e in (sc_res.get("entries") or []) if e] if sc_res else []
-            if entries and entries[0].get("url"):
-                info = entries[0]
-                logger.info("SoundCloud yedeği bulundu: %s", info.get("title"))
-        except Exception as exc:
-            logger.warning("SoundCloud yedeği de başarısız (%s): %s", sc_query, exc)
+        for sc_query in sc_queries:
+            logger.info("YouTube akışı engellendi, SoundCloud yedeği deneniyor: %s", sc_query)
+            try:
+                with yt_dlp.YoutubeDL(sc_opts) as ydl:
+                    sc_res = ydl.extract_info(f"scsearch1:{sc_query}", download=False)
+                entries = [e for e in (sc_res.get("entries") or []) if e] if sc_res else []
+                if entries and entries[0].get("url"):
+                    info = entries[0]
+                    logger.info("SoundCloud yedeği bulundu: %s", info.get("title"))
+                    break
+            except Exception as exc:
+                logger.warning("SoundCloud yedeği başarısız (%s): %s", sc_query, exc)
 
     if not info or not info.get("url"):
         raise RuntimeError(f"Bu video için ses akışı alınamadı: {last_error}")
