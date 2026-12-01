@@ -1,0 +1,5 @@
+discord.py[voice]>=2.7.0
+davey>=0.1.4,<0.2.0
+yt-dlp>=2026.1.1
+python-dotenv>=1.0.0
+audioop-lts>=0.2.1
